@@ -32,7 +32,7 @@ def design_rf(n=64, tb=4, ptype='ex', d1=0.01, d2=0.01, phase='linear',
             'SCS' or 'MOSEK' for solvers in CVXPy.
         max_iter (int or None): maxmimum number of iterations for PDHG.
         sigma (float or None): step-size parameter for PDHG.
-        verbose (bool): verbose print-out.
+        verbose (bool): show solver progress.
 
     Return:
         array: length-n RF pulse.
@@ -124,7 +124,8 @@ def design_rf(n=64, tb=4, ptype='ex', d1=0.01, d2=0.01, phase='linear',
     if solver == 'PDHG':
         a, b = DesignPaulynomials(
             n, omega, m_xy, d_xy, m_z, d_z, beta, d_beta,
-            max_iter=max_iter, sigma=sigma, lamda=lamda).run()
+            max_iter=max_iter, sigma=sigma, lamda=lamda,
+            show_pbar=verbose).run()
     else:
         a, b = design_paulynomials(
             n, omega, m_xy, d_xy, m_z, d_z, beta, d_beta,
@@ -195,7 +196,12 @@ class DesignPaulynomials(sp.app.App):
 
     """
     def __init__(self, n, omega, m_xy, d_xy, m_z, d_z, beta, d_beta,
-                 sigma=100, lamda=0, max_iter=10000):
+                 sigma=100, lamda=0, max_iter=10000, show_pbar=True):
+
+        if max_iter < 1:
+            raise ValueError('PDHG max_iter must be positive.')
+        if not np.isfinite(sigma) or sigma <= 0:
+            raise ValueError('PDHG sigma must be finite and positive.')
 
         m = len(m_xy)
         # Create linear operators
@@ -264,7 +270,7 @@ class DesignPaulynomials(sp.app.App):
         self.As = As
         self.lamda = lamda
         self.dirac = dirac
-        super().__init__(alg)
+        super().__init__(alg, show_pbar=show_pbar)
 
     def _summarize(self):
         if self.show_pbar:
@@ -277,14 +283,9 @@ class DesignPaulynomials(sp.app.App):
                 np.clip(np.abs(A_z(self.X) - self.m_z) - self.d_z, 0, None))
             err_I = np.max(np.abs(A_I(self.X) - self.dirac))
 
-            w, v = np.linalg.eigh(self.X)
+            w = np.linalg.eigvalsh(self.X)
             err_rank1 = np.sum(w[:-1])
-            n = (len(self.X) + 1) // 2
-            obj = self.X[1, 0]
-            obj += self.X[0, 1]
-            obj += self.lamda * self.X[0, n + 1]
-            obj += self.lamda * self.X[n + 1, 0]
-            obj = np.real(obj)
+            obj = np.real(self.a[0] + self.lamda * self.b[0])
             self.pbar.set_postfix(err_rank1='{0:.2E}'.format(err_rank1),
                                   err_beta='{0:.2E}'.format(err_beta),
                                   err_I='{0:.2E}'.format(err_I),
@@ -353,12 +354,14 @@ def design_paulynomials(n, omega, m_xy, d_xy, m_z, d_z, beta, d_beta,
     prob = cp.Problem(objective, constraints)
     prob.solve(verbose=verbose, solver=solver)
 
-    if verbose:
-        w, v = np.linalg.eigh(X.value)
-        print(f'Rank-1 approximation error: {np.sum(w[:-1])}')
-
-    if prob.status == 'infeasible':
+    if prob.status in (cp.INFEASIBLE, cp.INFEASIBLE_INACCURATE):
         raise ValueError('Infeasible: try relaxing constraints.')
+    if prob.status not in (cp.OPTIMAL, cp.OPTIMAL_INACCURATE) or X.value is None:
+        raise RuntimeError(f'{solver} failed to design RF polynomials: {prob.status}.')
+
+    if verbose:
+        w = np.linalg.eigvalsh(X.value)
+        print(f'Rank-1 approximation error: {np.sum(w[:-1])}')
 
     return a.value, b.value
 
@@ -378,4 +381,4 @@ def diag_sum(X):
 
     shape = (2 * n + 1, (n + 1)**2)
     A = scipy.sparse.coo_matrix((ss, (si, sj)), shape=shape)
-    return A @ cp.vec(X)
+    return A @ cp.vec(X, order='F')
