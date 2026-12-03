@@ -10,7 +10,7 @@ from . import linop, prox, transform
 
 def design_rf(n=64, tb=4, ptype='ex', d1=0.01, d2=0.01, phase='linear',
               oversamp=15, lamda=None, solver='PDHG',
-              max_iter=None, sigma=None, verbose=True):
+              max_iter=None, sigma=None, verbose=True, *, ripple_margin=0):
     """Design single-band RF pulse using SLfRank.
 
     Args:
@@ -36,6 +36,9 @@ def design_rf(n=64, tb=4, ptype='ex', d1=0.01, d2=0.01, phase='linear',
         max_iter (int or None): maxmimum number of iterations for PDHG.
         sigma (float or None): step-size parameter for PDHG.
         verbose (bool): show solver progress.
+        ripple_margin (float): fractional reduction in solver tolerances,
+            in [0, 1). The band edges and waveform validation use the
+            original d1 and d2.
 
     Return:
         array: length-n RF pulse.
@@ -45,6 +48,9 @@ def design_rf(n=64, tb=4, ptype='ex', d1=0.01, d2=0.01, phase='linear',
             on the validation grid.
 
     """
+    if not 0 <= ripple_margin < 1:
+        raise ValueError('ripple_margin must be in [0, 1).')
+
     dinf = rf.dinf(d1, d2)
     w = dinf / tb
     bands = [[-np.pi, -(1 + w) * tb / n * np.pi],
@@ -130,6 +136,11 @@ def design_rf(n=64, tb=4, ptype='ex', d1=0.01, d2=0.01, phase='linear',
     m_xy, d_xy = bands_to_arrays(omega, bands, m_xy_vals, m_xy_deltas)
     m_z, d_z = bands_to_arrays(omega, bands, m_z_vals, m_z_deltas)
     beta, d_beta = bands_to_arrays(omega, bands, beta_vals, beta_deltas)
+    if ripple_margin:
+        # A tolerance of one denotes a frequency with no profile constraint.
+        for tolerance in (d_xy, d_z, d_beta):
+            constrained = tolerance < 1
+            tolerance[constrained] *= 1 - ripple_margin
 
     if solver == 'PDHG':
         a, b = DesignPaulynomials(
