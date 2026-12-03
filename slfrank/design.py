@@ -1,3 +1,5 @@
+import warnings
+
 import numpy as np
 import cvxpy as cp
 import sigpy as sp
@@ -25,7 +27,8 @@ def design_rf(n=64, tb=4, ptype='ex', d1=0.01, d2=0.01, phase='linear',
             'linear' for linear phase,
             'min' for minimnum phase,
             'max' for maximum phase.
-        oversamp (int): oversampling for number of points in frequency domain.
+        oversamp (int): multiplier for the uniform design grid. Band edges
+            are also included.
         lamda (float or None): minimum phase parameter.
         solver (str): solver name. Can be
             'PDHG' for primal-dual hybrid gradient using SigPy,
@@ -36,6 +39,10 @@ def design_rf(n=64, tb=4, ptype='ex', d1=0.01, d2=0.01, phase='linear',
 
     Return:
         array: length-n RF pulse.
+
+    Warns:
+        RuntimeWarning: the realized waveform exceeds a profile tolerance
+            on the validation grid.
 
     """
     dinf = rf.dinf(d1, d2)
@@ -116,7 +123,10 @@ def design_rf(n=64, tb=4, ptype='ex', d1=0.01, d2=0.01, phase='linear',
         raise ValueError(f'ptype={ptype} and phase={phase} not implemented.')
 
     m = n * oversamp
-    omega = 2 * np.pi * (np.arange(m) - m // 2) / m
+    band_edges = np.asarray(bands).ravel()
+    band_edges = band_edges[np.abs(band_edges) <= np.pi]
+    omega = np.union1d(
+        2 * np.pi * (np.arange(m) - m // 2) / m, band_edges)
     m_xy, d_xy = bands_to_arrays(omega, bands, m_xy_vals, m_xy_deltas)
     m_z, d_z = bands_to_arrays(omega, bands, m_z_vals, m_z_deltas)
     beta, d_beta = bands_to_arrays(omega, bands, beta_vals, beta_deltas)
@@ -132,6 +142,35 @@ def design_rf(n=64, tb=4, ptype='ex', d1=0.01, d2=0.01, phase='linear',
             lamda=lamda, solver=solver, verbose=verbose)
 
     b1 = transform.inverse_slr(a, b * 1j)
+    if not np.all(np.isfinite(b1)):
+        raise RuntimeError(f'{solver} produced a non-finite RF waveform.')
+
+    # Check the realized waveform, since the lifted matrix and the extracted
+    # polynomials can have different responses when the relaxation is loose.
+    check_omega = np.union1d(np.linspace(-np.pi, np.pi, 10 * m + 1), omega)
+    a_realized, b_realized = transform.forward_slr(b1)
+    fourier = np.exp(-1j * np.outer(check_omega, np.arange(n)))
+    alpha = fourier @ a_realized
+    beta = fourier @ (b_realized / 1j)
+    profiles = [
+        ('Mxy', 2 * alpha.conj() * beta, m_xy_vals, m_xy_deltas),
+        ('Mz', np.abs(alpha)**2 - np.abs(beta)**2, m_z_vals, m_z_deltas),
+        ('beta', beta, beta_vals, beta_deltas),
+    ]
+    violations = []
+    for name, response, targets, tolerances in profiles:
+        if targets:
+            target, tolerance = bands_to_arrays(
+                check_omega, bands, targets, tolerances)
+            excess = np.max(np.abs(response - target) - tolerance)
+            if excess > 1e-6:
+                violations.append(f'{name} by {excess:.3g}')
+    if violations:
+        warnings.warn(
+            'Realized RF waveform exceeds sampled profile tolerances: '
+            + ', '.join(violations),
+            RuntimeWarning, stacklevel=2)
+
     if phase == 'max':
         b1 = b1[::-1]
 

@@ -10,6 +10,11 @@ class TestDesignRF(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'max_iter must be positive'):
             design_rf(n=16, max_iter=0, verbose=False)
 
+    def test_pdhg_warns_when_realized_profile_misses_target(self):
+        with self.assertWarnsRegex(RuntimeWarning, 'exceeds sampled profile'):
+            pulse = design_rf(n=16, max_iter=1, verbose=False)
+        self.assertEqual(pulse.shape, (16,))
+
     def test_cvxpy_reports_infeasibility_before_rank_diagnostic(self):
         with self.assertRaisesRegex(ValueError, 'Infeasible'):
             design_paulynomials(
